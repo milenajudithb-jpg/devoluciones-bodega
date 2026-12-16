@@ -252,6 +252,19 @@ if (false && typeof module !== 'undefined') module.exports = { parseWorkbook: pa
   var SRC = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;   // copia sin renderizar, para el HTML actualizado
   var MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
   var DATA = JSON.parse(document.getElementById('datos').textContent);
+  /* Hoja de Google donde se guardan los datos (Apps Script publicado como aplicación web). Vacío = solo modo local. */
+  var NUBE_URL = 'https://script.google.com/macros/s/AKfycbxyoAlbW6t72W6JnkPGzK1RTlhsmXdatWIC-D7MoI75efWW2-MVn8oUkx41FtrqUsu_8g/exec';
+  var PIN_KEY = 'dv-pin';
+  function nubePedir(opts, ms){
+    var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    var t = ctrl ? setTimeout(function(){ ctrl.abort(); }, ms) : null;
+    var o = opts || {}; if(ctrl) o.signal = ctrl.signal;
+    return fetch(NUBE_URL + (o.q || ''), o).then(function(r){
+      if(t) clearTimeout(t);
+      if(!r.ok) throw new Error('La hoja respondió con error ' + r.status);
+      return r.json();
+    }, function(e){ if(t) clearTimeout(t); throw new Error(e && e.name === 'AbortError' ? 'La hoja tardó demasiado en responder' : 'Sin conexión'); });
+  }
   var envios = [], meses = [];
   var $ = function(id){ return document.getElementById(id); };
   var cap = function(s){ return s.charAt(0).toUpperCase() + s.slice(1); };
@@ -454,7 +467,7 @@ if (false && typeof module !== 'undefined') module.exports = { parseWorkbook: pa
         DATA = {lines: res.lines, hojas: res.hojas, hallazgos: res.hallazgos, generado: new Date().toISOString().slice(0,10)};
         init(DATA.lines, DATA.hojas, DATA.hallazgos);
         $('msg').textContent = 'Datos actualizados con ' + f.name;
-        $('btnDown').classList.remove('hid');
+        publicar();
       }catch(e){ $('msg').textContent = 'No pude leer el archivo: ' + e.message; }
     };
     rd.readAsArrayBuffer(f); ev.target.value = '';
@@ -467,8 +480,43 @@ if (false && typeof module !== 'undefined') module.exports = { parseWorkbook: pa
     a.download = 'index.html'; document.body.appendChild(a); a.click(); a.remove();
   });
 
+  // Publicar en la hoja de Google para que todos vean los mismos datos
+  function publicar(pinNuevo){
+    if(!NUBE_URL){ $('btnDown').classList.remove('hid'); return; }
+    var pin = pinNuevo || '';
+    try{ pin = pin || localStorage.getItem(PIN_KEY) || ''; }catch(e){}
+    if(!pin) pin = (window.prompt('PIN para publicar los datos:') || '').trim();
+    if(!pin){ $('msg').textContent = 'Datos solo en este equipo: falta el PIN para publicar.'; $('btnDown').classList.remove('hid'); return; }
+    $('msg').textContent = 'Publicando para todos…';
+    nubePedir({method:'POST', body: JSON.stringify({accion:'guardar', pin: pin, data: DATA})}, 90000).then(function(d){
+      if(d && d.ok){
+        try{ localStorage.setItem(PIN_KEY, pin); }catch(e){}
+        $('msg').textContent = 'Publicado: todos verán estos datos (al ' + fechaTxt(DATA.generado) + ').';
+        $('btnDown').classList.add('hid');
+      }else{
+        if(d && d.codigo === 'PIN'){ try{ localStorage.removeItem(PIN_KEY); }catch(e){} $('msg').textContent = 'PIN incorrecto. Sube el Excel de nuevo e intenta otra vez.'; }
+        else $('msg').textContent = (d && d.error) || 'La hoja no aceptó los datos.';
+        $('btnDown').classList.remove('hid');
+      }
+    }).catch(function(e){ $('msg').textContent = 'No se pudo publicar (' + e.message + '). Datos solo en este equipo.'; $('btnDown').classList.remove('hid'); });
+  }
+
+  // Al abrir: lo que esté en la hoja de Google es lo vigente
+  function cargarNube(){
+    if(!NUBE_URL) return;
+    nubePedir({q:'?accion=datos&_=' + Date.now()}, 30000).then(function(d){
+      var n = d && d.ok && d.data;
+      if(!n || !Array.isArray(n.lines) || !n.lines.length) return;
+      if(DATA.generado && n.generado && n.generado < DATA.generado) return;
+      DATA = n;
+      init(DATA.lines, DATA.hojas || [], DATA.hallazgos || []);
+      if(DATA.generado) $('msg').textContent = 'Datos al ' + fechaTxt(DATA.generado);
+    }).catch(function(){ /* sin conexión con la hoja: se queda con los datos de la página */ });
+  }
+
   init(DATA.lines, DATA.hojas, DATA.hallazgos);
   if(DATA.generado) $('msg').textContent = 'Datos al ' + fechaTxt(DATA.generado);
+  cargarNube();
 })();
 </script>
 </body>
